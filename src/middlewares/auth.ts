@@ -18,7 +18,7 @@ export const authenticate = async (
             throw new UnauthorizedError('No token provided');
         }
 
-        const token = authHeader.substring(7);
+        const token = authHeader.substring(7);  //kinda like access token
 
         // Verify token
         const decoded = jwt.verify(token, config.jwtSecret) as { userId: string; tenantId: string };
