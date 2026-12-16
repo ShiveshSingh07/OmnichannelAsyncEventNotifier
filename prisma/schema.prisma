@@ -1,0 +1,359 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ============================================
+// TENANT & USER MANAGEMENT
+// ============================================
+
+model Tenant {
+  id        String   @id @default(uuid())
+  name      String
+  slug      String   @unique
+  plan      Plan     @default(FREE)
+  settings  Json     @default("{}")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  users             User[]
+  workflows         Workflow[]
+  templates         Template[]
+  subscribers       Subscriber[]
+  webhooks          Webhook[]
+  auditLogs         AuditLog[]
+  rateLimitConfig   RateLimitConfig?
+  workflowTemplates WorkflowTemplate[]
+
+  @@index([slug])
+}
+
+enum Plan {
+  FREE
+  STARTER
+  PRO
+  ENTERPRISE
+}
+
+model User {
+  id           String    @id @default(uuid())
+  email        String    @unique
+  name         String?
+  passwordHash String? // For email/password auth
+  googleId     String?   @unique // For Google OAuth
+  role         UserRole  @default(MEMBER)
+  isActive     Boolean   @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  // Relations
+  tenant    Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tenantId  String
+  auditLogs AuditLog[]
+
+  @@index([email])
+  @@index([tenantId])
+}
+
+enum UserRole {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+// ============================================
+// WORKFLOW MANAGEMENT
+// ============================================
+
+model WorkflowTemplate {
+  id          String   @id @default(uuid())
+  name        String
+  description String?
+  steps       Json // Array of step definitions
+  variables   Json     @default("[]") // Template variables
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  tenant    Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tenantId  String
+  workflows Workflow[]
+
+  @@index([tenantId, isActive])
+}
+
+model Workflow {
+  id                 String         @id @default(uuid())
+  name               String
+  status             WorkflowStatus @default(DRAFT)
+  templateId         String?
+  config             Json           @default("{}")
+  temporalWorkflowId String? // Temporal workflow execution ID
+  startedAt          DateTime?
+  completedAt        DateTime?
+  failedAt           DateTime?
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  // Relations
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tenantId String
+
+  template      WorkflowTemplate? @relation(fields: [templateId], references: [id])
+  steps         WorkflowStep[]
+  notifications Notification[]
+
+  @@index([tenantId, status])
+  @@index([temporalWorkflowId])
+}
+
+enum WorkflowStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+model WorkflowStep {
+  id          String     @id @default(uuid())
+  stepNumber  Int
+  type        StepType
+  config      Json // Step-specific configuration
+  status      StepStatus @default(PENDING)
+  retryCount  Int        @default(0)
+  maxRetries  Int        @default(3)
+  startedAt   DateTime?
+  completedAt DateTime?
+  failedAt    DateTime?
+  error       String?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  // Relations
+  workflow   Workflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  workflowId String
+
+  @@index([workflowId, stepNumber])
+}
+
+enum StepType {
+  SEND_EMAIL
+  SEND_SMS
+  SEND_WEBHOOK
+  WAIT
+  CONDITION
+  CALLBACK
+}
+
+enum StepStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+  SKIPPED
+}
+
+// ============================================
+// NOTIFICATION MANAGEMENT
+// ============================================
+
+model Notification {
+  id           String             @id @default(uuid())
+  type         NotificationType
+  status       NotificationStatus @default(PENDING)
+  recipient    String // Email or phone number
+  subject      String?
+  content      String
+  metadata     Json               @default("{}")
+  provider     String? // sendgrid, twilio, etc.
+  providerId   String? // Provider's message ID
+  sentAt       DateTime?
+  deliveredAt  DateTime?
+  failedAt     DateTime?
+  errorMessage String?
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+
+  // Relations
+  workflow   Workflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  workflowId String
+
+  subscriber   Subscriber? @relation(fields: [subscriberId], references: [id])
+  subscriberId String?
+
+  @@index([workflowId, status])
+  @@index([subscriberId])
+  @@index([type, createdAt])
+}
+
+enum NotificationType {
+  EMAIL
+  SMS
+  WEBHOOK
+  PUSH
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  DELIVERED
+  FAILED
+  BOUNCED
+}
+
+model Subscriber {
+  id          String   @id @default(uuid())
+  email       String?
+  phone       String?
+  name        String?
+  timezone    String   @default("UTC")
+  preferences Json     @default("{}") // Notification preferences
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tenantId String
+
+  notifications Notification[]
+
+  @@index([tenantId, email])
+  @@index([tenantId, phone])
+}
+
+// ============================================
+// TEMPLATE MANAGEMENT
+// ============================================
+
+model Template {
+  id        String       @id @default(uuid())
+  name      String
+  type      TemplateType
+  subject   String? // For email templates
+  content   String // Template content with variables
+  variables Json         @default("[]") // Available variables
+  isActive  Boolean      @default(true)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  // Relations
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tenantId String
+
+  @@index([tenantId, type, isActive])
+}
+
+enum TemplateType {
+  EMAIL
+  SMS
+  WEBHOOK
+}
+
+// ============================================
+// WEBHOOK MANAGEMENT
+// ============================================
+
+model Webhook {
+  id        String   @id @default(uuid())
+  url       String
+  secret    String
+  events    Json // Array of event types to subscribe to
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tenantId String
+
+  deliveries WebhookDelivery[]
+
+  @@index([tenantId, isActive])
+}
+
+model WebhookDelivery {
+  id          String    @id @default(uuid())
+  event       String
+  payload     Json
+  statusCode  Int?
+  response    String?
+  success     Boolean
+  attempts    Int       @default(1)
+  deliveredAt DateTime?
+  createdAt   DateTime  @default(now())
+
+  // Relations
+  webhook   Webhook @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+  webhookId String
+
+  @@index([webhookId, createdAt])
+}
+
+// ============================================
+// RATE LIMITING & QUOTAS
+// ============================================
+
+model RateLimitConfig {
+  id                  String @id @default(uuid())
+  requestsPerMinute   Int    @default(60)
+  requestsPerHour     Int    @default(1000)
+  requestsPerDay      Int    @default(10000)
+  notificationsPerDay Int    @default(1000)
+
+  // Relations
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tenantId String @unique
+}
+
+// ============================================
+// AUDIT LOGGING
+// ============================================
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  action     String
+  entityType String
+  entityId   String
+  changes    Json? // Before/after state
+  metadata   Json     @default("{}")
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  // Relations
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tenantId String
+
+  user   User?   @relation(fields: [userId], references: [id])
+  userId String?
+
+  @@index([tenantId, createdAt])
+  @@index([entityType, entityId])
+}
+
+// ============================================
+// IDEMPOTENCY
+// ============================================
+
+model IdempotencyKey {
+  id         String   @id @default(uuid())
+  key        String   @unique
+  response   Json?
+  statusCode Int?
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+
+  @@index([key, expiresAt])
+}
